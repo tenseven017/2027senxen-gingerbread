@@ -317,7 +317,12 @@
             opacity: 1;
         }
         /* Drawing canvas: finger strokes draw instead of scrolling/zooming the page */
-        #drawing-canvas { touch-action: none; }
+        #drawing-canvas {
+            touch-action: none;
+            /* shown a little larger than its 280x320 pixels so it lines up with the tools panel */
+            width: 297.5px; height: 340px;
+            image-rendering: pixelated;
+        }
 
         /* Phone held upright: suggest landscape (dismissible) */
         #rotate-hint {
@@ -419,39 +424,43 @@
             </div>
 
             <!-- Main Workspace: Canvas + Controls -->
-            <div class="flex flex-row items-center justify-center gap-4 my-auto w-full px-4">
+            <div class="flex flex-row items-stretch justify-center gap-4 my-auto w-full px-4">
 
                 <!-- Left Tools Panel -->
-                <div class="flex flex-col gap-2 bg-slate-900/90 p-3 rounded border-2 border-slate-600 text-[10px]">
-                    <span class="text-amber-400 font-bold mb-1">ROAST COLOR:</span>
+                <div class="flex flex-col justify-between gap-1.5 bg-slate-900/90 px-3 py-2.5 rounded border-2 border-slate-600 text-[10px]">
+                    <span class="text-amber-400 font-bold">ROAST COLOR:</span>
                     <!-- Filled per gingerbread from GB_PALETTES -->
-                    <div id="roast-swatches" class="flex gap-1.5 mb-2"></div>
+                    <div id="roast-swatches" class="flex gap-1.5 mb-1"></div>
 
-                    <span class="text-pink-400 font-bold mb-1">POSE:</span>
-                    <div class="flex flex-col gap-1 mb-2">
+                    <span class="text-pink-400 font-bold">POSE:</span>
+                    <div class="flex flex-col gap-1 mb-1">
                         <div class="flex gap-1"><button onclick="setPose('cheer')" id="pose-cheer" class="pose-btn"><canvas width="28" height="32"></canvas></button><button onclick="setPose('stand')" id="pose-stand" class="pose-btn"><canvas width="28" height="32"></canvas></button><button onclick="setPose('hug')" id="pose-hug" class="pose-btn"><canvas width="28" height="32"></canvas></button></div>
                         <div class="flex gap-1"><button onclick="setPose('cheerB')" id="pose-cheerB" class="pose-btn"><canvas width="28" height="32"></canvas></button><button onclick="setPose('standB')" id="pose-standB" class="pose-btn"><canvas width="28" height="32"></canvas></button><button onclick="setPose('hugB')" id="pose-hugB" class="pose-btn"><canvas width="28" height="32"></canvas></button></div>
                     </div>
 
-                    <span class="text-cyan-400 font-bold mb-1">ICING COLOR:</span>
+                    <span class="text-cyan-400 font-bold">ICING COLOR:</span>
                     <!-- Filled per gingerbread from GB_PALETTES -->
-                    <div id="icing-swatches" class="grid grid-cols-4 gap-1 mb-2"></div>
+                    <div id="icing-swatches" class="grid grid-cols-4 gap-1 mb-1"></div>
 
-                    <span class="text-green-400 font-bold mb-1">BRUSH SIZE:</span>
-                    <div class="flex gap-1 mb-2">
+                    <span class="text-green-400 font-bold">BRUSH SIZE:</span>
+                    <div class="flex gap-1">
                         <button onclick="setBrushSize(4)" id="btn-brush-s" class="pixel-btn text-[8px] px-2 py-1 bg-slate-700">S</button>
                         <button onclick="setBrushSize(8)" id="btn-brush-m" class="pixel-btn text-[8px] px-2 py-1 pixel-btn-yellow">M</button>
                         <button onclick="setBrushSize(14)" id="btn-brush-l" class="pixel-btn text-[8px] px-2 py-1 bg-slate-700">L</button>
                     </div>
 
-                    <div class="flex gap-2 mt-1">
+                    <div class="grid grid-cols-2 gap-2">
                         <button onclick="toggleEraser()" id="btn-eraser" class="pixel-btn text-[8px] px-2 py-1 bg-slate-700 w-full">ERASER</button>
                         <button onclick="clearIcing()" class="pixel-btn text-[8px] px-2 py-1 bg-rose-700 w-full">CLEAR</button>
+                    </div>
+                    <!-- UNDO: same size as ERASER / CLEAR, centred -->
+                    <div class="flex justify-center">
+                        <button onclick="undoStroke()" id="btn-undo" class="pixel-btn text-[8px] px-2 py-1 bg-sky-700" style="width: calc((100% - 0.5rem) / 2);">UNDO</button>
                     </div>
                 </div>
 
                 <!-- Center Drawing Canvas Area -->
-                <div class="relative flex flex-col items-center">
+                <div class="relative flex flex-col items-center justify-between">
                     <div class="relative border-4 border-yellow-600 bg-slate-950 rounded p-1 shadow-inner">
                         <canvas id="drawing-canvas" width="280" height="320" class="cursor-crosshair bg-slate-900/50"></canvas>
                     </div>
@@ -1449,6 +1458,7 @@
             if (currentGB.iceCanvas) {
                 drawCtx.drawImage(currentGB.iceCanvas, 0, 0);
             }
+            updateUndoButton();
             // 3. Keep the pose picker highlight in sync with whichever gingerbread is being designed
             Object.keys(GB_POSES).forEach(p => {
                 document.getElementById(`pose-${p}`).classList.toggle('selected', p === currentGB.pose);
@@ -1531,10 +1541,45 @@
             });
         }
 
+        /* ---------- UNDO: snapshots of icing + face-eraser layers, per gingerbread ---------- */
+        const UNDO_LIMIT = 20;
+        const copyLayer = cvs => {
+            if (!cvs) return null;
+            const c = document.createElement('canvas');
+            c.width = cvs.width; c.height = cvs.height;
+            c.getContext('2d').drawImage(cvs, 0, 0);
+            return c;
+        };
+        // Call right before something changes the drawing (new stroke, CLEAR)
+        function pushUndo(gb) {
+            gb.undoStack = gb.undoStack || [];
+            gb.undoStack.push({ ice: copyLayer(gb.iceCanvas), faceErase: copyLayer(gb.faceErase) });
+            if (gb.undoStack.length > UNDO_LIMIT) gb.undoStack.shift();
+        }
+        function undoStroke() {
+            initAudio();
+            const currentGB = state.currentStep === 2 ? state.gb1 : state.gb2;
+            const snap = currentGB.undoStack && currentGB.undoStack.pop();
+            if (!snap) return;
+            playSound('click');
+            currentGB.iceCanvas = snap.ice;
+            currentGB.faceErase = snap.faceErase;
+            refreshDrawCanvas();
+        }
+        function updateUndoButton() {
+            const currentGB = state.currentStep === 2 ? state.gb1 : state.gb2;
+            const empty = !(currentGB.undoStack && currentGB.undoStack.length);
+            const btn = document.getElementById('btn-undo');
+            btn.disabled = empty;
+            btn.classList.toggle('opacity-40', empty);
+            btn.classList.toggle('cursor-not-allowed', empty);
+        }
+
         function clearIcing() {
             initAudio();
             playSound('click');
             const currentGB = state.currentStep === 2 ? state.gb1 : state.gb2;
+            pushUndo(currentGB); // CLEAR can be undone
             if (currentGB.iceCanvas) {
                 const iceCtx = currentGB.iceCanvas.getContext('2d');
                 iceCtx.clearRect(0, 0, 280, 320);
@@ -1585,11 +1630,12 @@
         }
 
         // Canvas Input Listeners
-        drawCanvas.addEventListener('mousedown', (e) => { state.isDrawing = true; drawPixel(e); });
+        const startStroke = () => { pushUndo(state.currentStep === 2 ? state.gb1 : state.gb2); state.isDrawing = true; };
+        drawCanvas.addEventListener('mousedown', (e) => { startStroke(); drawPixel(e); });
         drawCanvas.addEventListener('mousemove', drawPixel);
         window.addEventListener('mouseup', () => state.isDrawing = false);
 
-        drawCanvas.addEventListener('touchstart', (e) => { state.isDrawing = true; drawPixel(e); e.preventDefault(); });
+        drawCanvas.addEventListener('touchstart', (e) => { startStroke(); drawPixel(e); e.preventDefault(); });
         drawCanvas.addEventListener('touchmove', (e) => { drawPixel(e); e.preventDefault(); });
         window.addEventListener('touchend', () => state.isDrawing = false);
 
